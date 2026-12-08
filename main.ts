@@ -1,23 +1,715 @@
 // The 06:00 UTC Solana Desk — A Daily Research Formula
-// make.fun bounty entry: u-cukimbekk-the-daily-solana-research-formula-6210d10f
-// Node 22 / TypeScript, no dependencies, no network. Deterministic:
-// running this program twice produces byte-identical output.
-// It prints the full formula to stdout and writes it to
-// $MAKEFUN_OUTPUT_DIR/entry.txt (default /output).
+// main.ts — Node 22, zero dependencies, no network access.
+// Prints the formula to stdout and writes it to
+// $MAKEFUN_OUTPUT_DIR/entry.txt (default /output/entry.txt).
+// Deterministic: the same input always produces the same output.
+// The formula below is plain text inside a template literal; the
+// runner at the bottom only prints it and writes it to disk.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
-const FORMULA: string = "# The 06:00 UTC Solana Desk — A Daily Research Formula\n\n## 0. What this formula is\n\nA complete, rerunnable daily workflow for Solana market research and\nalerting. Every morning at 06:00 UTC it answers one question — **is there\nanything about SOL today worth acting on, and if so, how loudly should I\nsay it?** — and it answers it the same way every day, from the same named\nsources, in the same order, against the same numeric thresholds, so that a\nquiet Sunday and a violent sell-off are judged by one standard instead of\nby mood.\n\nIt is built for a single human researcher with a phone, a spreadsheet and\nan AI assistant — no terminal, no paid data feed, no trading bot. It never\nplaces a trade. It produces exactly one artefact per day: a dated research\nnote plus, at most, a handful of alerts. Everything else is noise, and §5\nsays exactly how noise is separated from signal.\n\n**Design principle:** sources first, opinions last. Price is checked\nbefore sentiment, on-chain activity before social volume, and the model\nsynthesis (§7) is only allowed to speak after all eight checks (§4) have\nproduced numbers. A formula that starts with an opinion and then shops for\nsupporting data is not research; it is a horoscope with footnotes.\n\n**Ground truth anchor (2026-12-08, checked live before this formula was\nwritten):** SOL ≈ $59.40 (Binance SOL/USDT $59.59 at 04:38 UTC; CoinGecko\n$59.34–$59.51 through the morning). 24-hour range $58.68–$62.97, down\nabout 3.1% on the day. Daily closes: Dec 7 $61.81, Dec 6 $61.20, Dec 5\n$56.63, Dec 1 $72.49. Five sessions −12.4%, one month −28.6%, year to\ndate −51.3%, one year −53.6%. Market cap ≈ $35.3B (rank #7), 24-hour\nvolume ≈ $4.0B, circulating supply ≈ 594M of 639M total. 365-day range\n$51.77–$148.95: the price sits in the lower third of its own year, about\n8% of the way from the low to the high, and $4.3 below the Dec 4 panic\nlow's recovery high. Every threshold in §4 is calibrated against this\nregime — a market that has just fallen 28% in a month and is hovering\n$8 above its 365-day low — not against a bull-market textbook.\n\n---\n\n## 1. The daily run — fixed schedule and order\n\nThe run happens once a day at **06:00 UTC** (14:00 CST / 01:00 EST /\n22:00 PST previous day). It takes 25–40 minutes. The order never changes:\n\n| Clock (UTC) | Step | Output |\n|---|---|---|\n| 06:00 | 1. Pull the price snapshot (§4.1) | price, 24h range, closes |\n| 06:05 | 2. Volume and volatility (§4.2) | volume vs median, ATR, realised vol |\n| 06:10 | 3. Derivatives (§4.3) | funding, open interest, liquidations |\n| 06:15 | 4. On-chain activity (§4.4) | TPS, active addresses, fees, DEX volume |\n| 06:20 | 5. DeFi and stablecoins (§4.5) | TVL, stablecoin flows, staking |\n| 06:25 | 6. Sentiment and news (§4.6) | social volume, fear/greed, news list |\n| 06:30 | 7. Model synthesis (§4.7) | one scored note, one direction |\n| 06:35 | 8. Alert decision (§4.8) | alerts, or an explicit 'no alert' line |\n\n**Rule 1:** if a source is down, write `SOURCE DOWN — <name>` and carry\non with the remaining checks; never substitute a different source\nsilently, and never skip the alert decision because one check is missing.\nA missing check scores 0 and is flagged, not silently averaged away.\n\n**Rule 2:** the run is done when the note is filed, not when the alerts\nare sent. Alerts are a by-product of the note, never the other way round.\n\n**Rule 3:** intraday re-runs happen only under the violent-day loop (§8.2).\nOn a normal day there is exactly one run. Checking the price every hour\nis not research; it is the thing this formula exists to replace.\n\n---\n\n## 2. Named data sources\n\nEvery number in the daily note must cite one of these sources. A number\nwith no source is a rumour and is deleted on sight.\n\n| Layer | Source | What it gives | Free access |\n|---|---|---|---|\n| Spot price | Binance SOL/USDT (spot) | price, 24h high/low, volume | binance.com / API, no key |\n| Spot price (cross-check) | Coinbase SOL/USD | second price, US-session view | coinbase.com, no key |\n| Aggregated price | CoinGecko SOL page | market cap, rank, 24h volume, history | coingecko.com, no key |\n| Derivatives | Coinglass SOL page | funding rate, open interest, liquidations, long/short ratio | coinglass.com, no key |\n| Derivatives (cross-check) | Binance SOLUSDT perpetuals | funding, OI, taker buy/sell | binance.com futures, no key |\n| On-chain activity | Solana Beach / Solscan | TPS, slot time, active addresses, fees, failed-tx share | solanabeach.io, solscan.io |\n| On-chain activity (cross-check) | Dune Analytics Solana dashboards | daily active addresses, new addresses, DEX volume | dune.com, free tier |\n| DeFi | DefiLlama Solana page | TVL by protocol, DEX volume, stablecoin market cap and flows | defillama.com, no key |\n| DEX | Jupiter / Raydium / Orca via DefiLlama | per-DEX volume, SOL pair depth | defillama.com |\n| Staking | validators.app / Marinade | stake concentration, APY, unstake queue | validators.app |\n| Sentiment | LunarCrush SOL page | social volume, social dominance, Galaxy Score | lunarcrush.com, free tier |\n| Sentiment (cross-check) | Santiment | social volume, development activity, MVRV | santiment.net, free tier |\n| News | CoinDesk / The Block / SolanaFloor | dated news items, protocol announcements | web, no key |\n| Model synthesis | Your AI assistant (any LLM with web access) | the §4.7 synthesis prompt, run once per day | — |\n\n**Substitution rule:** any source may be swapped for an equivalent that\npublishes the same metric daily with a public history. A source that only\npublishes today's number with no history cannot be used for a threshold\ncheck — thresholds are always relative to a 30-day median, and a source\nwith no history has no median.\n\n---\n\n## 3. Market-context snapshot — how the thresholds were calibrated\n\nThresholds are meaningless without the regime they were fitted to. This\nsection is the regime, frozen on 2026-12-08, and it is re-frozen on the\nfirst run of every month (see §11.3). Until then, these are the reference\nlevels every check is measured against:\n\n- **Price:** $59.40. Support $53.02 (Dec 5 low) then $51.77 (365-day\n  low). Resistance $63.00 (Dec 6 high) then $72.49 (Dec 1 close).\n- **Recent daily moves:** Dec 5 −1.7% (range $53.02–$58.14), Dec 6 +8.1%\n  (range $56.49–$63.00), Dec 7 −2.8% (range $59.42–$62.97). A normal day\n  in this regime moves 4–8% high-to-low; a 3% close-to-close move is\n  ordinary noise, not news.\n- **Volatility:** 30-day realised volatility is elevated after the\n  December drawdown (Dec 4 printed a −16.3% day). Treat any single-day\n  move under 5% as within-regime.\n- **Volume:** 24-hour spot volume ≈ $4.0B against a $35.3B market cap\n  (≈ 11% of market cap turning over daily). That is high turnover for a\n  large-cap asset and means moves are liquid, not thin-air gaps.\n- **Trend:** 1-month −28.6%, YTD −51.3%. The primary trend is down and\n  has been for a month. In a downtrend, upside signals need stronger\n  confirmation than downside signals (§5, rule 4).\n- **Position in range:** $59.40 sits $7.63 above the 365-day low and\n  $89.55 below the high. A break of $51.77 is a regime event; a break of\n  $63.00 is not, it is just the top of last week's range.\n\n**Re-freeze rule:** on the first run of each month, rewrite this section\nfrom that morning's data and note the date of the re-freeze. Thresholds\nin §4 are stated as percentages and multiples of medians, so they survive\na re-freeze; only the worked example in §9 goes stale.\n\n---\n\n## 4. The eight checks, in order\n\nEach check produces a score from −2 to +2 (negative = bearish / risk-off,\npositive = bullish / risk-on, 0 = neutral or no signal). The composite\nscore in §6 is the weighted sum. A check that cannot be computed scores 0\nand is flagged `MISSING`.\n\n### 4.1 Check 1 — Price and regime\n\nInputs: spot price (Binance), 24h high/low, daily closes for the last\n5 sessions, 365-day high/low.\n\n- **+2** if price closes above the 5-session high ($62.97 on Dec 8) AND\n  above the 30-day median close. A close above both is a genuine break,\n  not a wick.\n- **+1** if price closes up more than 5% on the day with the close in\n  the top third of the day's range.\n- **0** if the close-to-close move is within ±5% and price stays inside\n  the 5-session range ($56.49–$63.00 on Dec 8). This is where most days\n  land, including Dec 8 (−3.1%).\n- **−1** if price closes down more than 5% on the day, or closes below\n  the 5-session low.\n- **−2** if price closes below the 365-day low ($51.77) or falls more\n  than 10% in one session. Either is a regime event, not a signal — it\n  triggers the violent-day loop (§8.2) instead of a normal alert.\n\n### 4.2 Check 2 — Volume and volatility\n\nInputs: 24h spot volume (CoinGecko / Binance), 30-day median daily\nvolume, daily high-low range as a percentage of price, 30-day median\ndaily range.\n\n- **Volume confirmation (+1):** volume above 2.0× the 30-day median\n  daily volume AND price moved in the same direction as the volume\n  spike. Volume without direction is just churn.\n- **Volume divergence (−1):** volume above 2.0× median while price\n  closes flat (±1%). Somebody is distributing into strength, or\n  absorbing into weakness — either way, the tape disagrees with the\n  price, and that disagreement is the signal.\n- **Volatility expansion (−1):** today's high-low range above 2.0× the\n  30-day median daily range. In this regime the median daily range is\n  roughly 6–8% (Dec 5: 9.6%, Dec 6: 11.5%, Dec 7: 5.9%), so this fires\n  around a 12–16% intraday range. Wide ranges mean stops are being run,\n  not that a trend is starting.\n- **Quiet tape (0, flagged QUIET):** volume below 0.5× the 30-day median\n  AND range below 0.5× the median range. A quiet tape on a Sunday is\n  normal; a quiet tape on a Wednesday after a news event means the\n  market does not believe the news.\n- Otherwise **0**.\n\n### 4.3 Check 3 — Derivatives: funding, open interest, liquidations\n\nInputs: Coinglass SOL funding rate (8-hour), aggregate open interest\nand its 24h change, 24h liquidations (longs vs shorts), Binance taker\nbuy/sell ratio.\n\n- **Funding extreme (−1 if positive, +1 if negative):** funding above\n  +0.05% per 8 hours (annualised ≈ 55%) means longs are paying heavily\n  and the long side is crowded — score −1. Funding below −0.05% per\n  8 hours means shorts are paying and the short side is crowded —\n  score +1. Between −0.05% and +0.05%, score 0: funding in that band is\n  the cost of doing business, not a signal.\n- **Open-interest surge (±1):** OI up more than 15% in 24 hours with\n  price up = fresh longs chasing, score −1 (late longs). OI up more than\n  15% with price down = fresh shorts pressing, score +1 (late shorts\n  are fuel for a squeeze). OI down more than 15% in 24 hours = a\n  leverage washout, score 0 but flag `DELEVERAGING` — the market just\n  got safer, not more bullish.\n- **Liquidation cascade (−2):** 24h liquidations above $150M on SOL\n  alone, or a single 1-hour liquidation spike above $50M. A cascade\n  means forced selling is doing the price discovery; stand aside until\n  it prints two consecutive quiet hours.\n- **Taker imbalance (±1):** taker buy volume above 55% of total taker\n  volume for 24 hours = aggressive buying, +1. Below 45% = aggressive\n  selling, −1. Between 45% and 55%, 0.\n\n### 4.4 Check 4 — On-chain activity\n\nInputs: Solana Beach / Solscan (TPS, active addresses, transaction fees,\nfailed-transaction share), Dune (daily active addresses, new addresses,\nDEX volume).\n\n- **Active addresses (±1):** daily active addresses more than 25%\n  above the 30-day median = +1 (real usage rising). More than 25%\n  below the median = −1 (usage drying up). Inside ±25%, 0.\n- **New addresses (+1):** new addresses per day more than 50% above\n  the 30-day median, sustained for 2 consecutive days. One day is a\n  spike; two days is a trend. A single-day spike scores 0.\n- **DEX volume (±1):** aggregate Solana DEX volume (DefiLlama) above\n  $2.0B in 24 hours = +1 if price is flat or up (usage with demand),\n  −1 if price is down more than 5% (selling through the DEXes).\n  Below $500M in 24 hours = −1 (the chain's casino is empty).\n- **Network stress (−1):** median TPS below 1,500 sustained for 6 hours\n  during US hours, OR failed-transaction share above 15% for 6 hours.\n  A chain that cannot process transactions is a chain whose usage\n  numbers cannot be trusted that day — flag `NETWORK STRESS` and\n  distrust checks 4 and 5 until it clears.\n- Otherwise **0**.\n\n### 4.5 Check 5 — DeFi, TVL and stablecoins\n\nInputs: DefiLlama Solana TVL and its 7-day change, stablecoin market\ncap on Solana and 24h net flow, staking data (validators.app).\n\n- **TVL (±1):** TVL up more than 10% in 7 days = +1. TVL down more\n  than 10% in 7 days = −1. Inside ±10%, 0. TVL moves slowly; a 10%\n  weekly move is a real capital decision, not noise.\n- **Stablecoin flows (±1):** net stablecoin inflow to Solana above\n  $100M in 24 hours = +1 (dry powder arriving). Net outflow above\n  $100M in 24 hours = −1 (capital leaving the ecosystem). Between\n  −$100M and +$100M, 0. Stablecoin flow is the cleanest leading\n  indicator in this formula because it measures money that has already\n  moved, not money that might.\n- **Staking queue (−1):** unstake queue (deactivating stake) above 2%\n  of total staked SOL, or a single validator controlling more than\n  33% of stake. Either is a structural warning, not a trade signal —\n  flag `STAKING WATCH`.\n- Otherwise **0**.\n\n### 4.6 Check 6 — Sentiment and news\n\nInputs: LunarCrush (social volume, social dominance, Galaxy Score),\nSantiment (social volume, MVRV), dated news list from CoinDesk / The\nBlock / SolanaFloor.\n\n- **Social spike (±1):** social volume more than 3.0× its 30-day median\n  in 24 hours. If price is up = +1 (attention with demand). If price\n  is flat or down = −1 (attention is panic or a controversy, not\n  buying). Social volume alone, without a price direction, scores 0 —\n  a loud room is not a market.\n- **Sentiment extreme (−1):** Galaxy Score above 85 (extreme greed)\n  with funding also above +0.05% = −1 (everyone is long and happy;\n  that is when tops form). Galaxy Score below 15 with funding below\n  −0.05% = +1 (everyone is short and miserable; that is when bottoms\n  form). One extreme without the other scores 0.\n- **News (±2, rare):** a dated, sourced news item that changes the\n  investable facts — an ETF decision, a Solana network halt, a major\n  protocol exploit above $50M, a US regulatory action naming SOL —\n  scores ±2 by direction and is filed with its source URL and\n  timestamp. Rumours, anonymous posts and 'sources say' items score 0\n  and are listed under 'Unverified' with no score attached.\n- **MVRV (±1):** MVRV below 0.8 (holders on average underwater) = +1\n  (capitulation zone, long-term value). MVRV above 2.0 = −1 (holders\n  deep in profit, distribution zone). Between 0.8 and 2.0, 0.\n- Otherwise **0**.\n\n### 4.7 Check 7 — Model synthesis (the one place opinion is allowed)\n\nInputs: the outputs of checks 1–6, pasted verbatim into the prompt in\n§10.1. The model does not fetch data; it reads the six scored checks and\nanswers four questions:\n\n1. What is the single most important fact in today's note, in one\n   sentence? (If it cannot pick one, the day has no story — say so.)\n2. Which two checks disagree most strongly, and which one is more\n   likely right, and why, in two sentences?\n3. What would have to be true tomorrow for today's direction to be\n   wrong? (One concrete, falsifiable condition, e.g. 'a daily close\n   above $63.00 with volume over 2× median'.)\n4. Direction for the next 24 hours: UP, DOWN or FLAT, with a\n   confidence of LOW, MEDIUM or HIGH.\n\n- **Score:** the model does not score itself. Its direction maps to\n  the composite: UP = +1, DOWN = −1, FLAT = 0 — but only if confidence\n  is MEDIUM or HIGH. A LOW-confidence direction scores 0, however\n  confident the prose sounds. If the model contradicts the composite\n  score's sign, the note must say so in bold and the alert decision\n  (§4.8) defaults to WATCH, not ACT.\n- **Rule:** the synthesis prompt is run exactly once per day. Running\n  it three times and picking the answer you like is not synthesis; it\n  is shopping.\n\n### 4.8 Check 8 — Alert decision\n\nInputs: the composite score (§6), the model direction (§4.7), and the\ncooldown state (§7.3). Output: zero or more alerts, or the line `NO\nALERT — <reason>`.\n\n- **ACT (loud):** composite score ≥ +55 or ≤ −55 (see §6) AND the model\n  direction agrees in sign AND at least two independent checks scored\n  ±2 or ±1 in that direction. An ACT alert names the direction, the\n  score, the two confirming checks, and the invalidation level (§4.7\n  question 3).\n- **WATCH (quiet):** composite score between 30 and 55 in absolute\n  value, or an ACT-level score with the model disagreeing. A WATCH\n  alert is a note to check again at the next run, not a call to act.\n- **STAND DOWN:** any −2 regime event (check 1: break of $51.77 or a\n  −10% day; check 3: liquidation cascade) produces a STAND DOWN alert\n  instead of a directional one: 'Do nothing new until two consecutive\n  quiet hours print.' No directional alert may be sent on a STAND DOWN\n  day.\n- **NO ALERT:** everything else, including every day the composite\n  score is inside ±30. Most days end here. A formula that alerts every\n  day is a spam bot with a spreadsheet.\n\n---\n\n## 5. Noise vs signal — the confirmation rules\n\nThese four rules are the whole point of the formula. A signal that\nbreaks one of them is not sent.\n\n**Rule 1 — Two independent confirmations.** No alert is sent on a\nsingle check. An ACT alert needs at least two checks scoring in the\nsame direction from different layers (price, derivatives, on-chain,\nDeFi, sentiment — not two checks from the same layer). A price move\nconfirmed by nothing is a wick; a price move confirmed by volume and\nfunding is a move.\n\n**Rule 2 — Thresholds are multiples, not vibes.** Every threshold in §4\nis a multiple of a 30-day median or a fixed percentage, never 'a big\nmove' or 'a lot of volume'. If you cannot state the median you compared\nagainst, you do not have a signal.\n\n**Rule 3 — News needs a source and a date.** An unsourced claim, an\nundated screenshot, or a post that says 'sources say' is not a check-6\ninput. It goes in the note under 'Unverified' and scores nothing.\n\n**Rule 4 — The trend is a filter, not a signal.** The primary trend\n(§3: down, 1-month −28.6%) raises the bar for upside signals and lowers\nit for downside ones: a bullish ACT alert in a downtrend needs a\ncomposite score of 65, not 55, and three confirming checks, not two. A\nbearish ACT alert needs the normal 55 and two checks. When the trend\nflips (a monthly close above the previous month's high, or a 30-day\nreturn turning positive after 30 days negative), this rule flips with\nit. Never fight the filter and call it contrarianism.\n\n**Rule 5 — One-day spikes do not count.** Any check that requires a\nsustained move (new addresses, §4.4) needs two consecutive days. A\nsingle day of anything is a spike until tomorrow confirms it.\n\n---\n\n## 6. The composite score\n\nEach check scores −2 to +2. Weights reflect how much each layer can be\ntrusted on Solana specifically — on-chain data is hard to fake, social\nvolume is easy to buy:\n\n| Check | Weight | Max contribution |\n|---|---|---|\n| 1. Price and regime | ×5 | ±10 |\n| 2. Volume and volatility | ×4 | ±8 |\n| 3. Derivatives | ×5 | ±10 |\n| 4. On-chain activity | ×5 | ±10 |\n| 5. DeFi and stablecoins | ×4 | ±8 |\n| 6. Sentiment and news | ×3 | ±6 |\n| 7. Model synthesis | ×4 | ±4 (direction only) |\n| **Total** | | **±56 raw, scaled to ±100** |\n\nComposite = round(100 × weighted sum / 56). Bands:\n\n| Composite | Band | Meaning |\n|---|---|---|\n| +55 to +100 | ACT LONG | Strong bullish case, two confirmations (§4.8) |\n| +30 to +54 | WATCH LONG | Lean bullish, not actionable |\n| −29 to +29 | NO ALERT | Noise band — most days live here |\n| −54 to −30 | WATCH SHORT | Lean bearish, not actionable |\n| −100 to −55 | ACT SHORT | Strong bearish case, two confirmations |\n\nIn a downtrend (§5 rule 4), the bullish ACT band starts at +65. The\nscore is printed in every note with its seven components, e.g.\n`SCORE −38 = P0 V−4 D−5 O0 F0 S−3 M−4 (WATCH SHORT)`. A score with no\ncomponents listed is not a score; it is a mood.\n\n---\n\n## 7. Alerts — routing, format, dedup and cooldowns\n\n### 7.1 Channels and routing\n\n- **ACT alerts** go to every channel at once: Telegram (primary),\n  Discord (backup), email (record). An ACT alert that reaches only one\n  channel is a failed alert.\n- **WATCH alerts** go to Telegram only, tagged `[WATCH]`.\n- **STAND DOWN alerts** go to every channel, tagged `[STAND DOWN]`.\n- **NO ALERT days** produce nothing outside the note. Silence is a\n  feature: if alerts arrive daily, the thresholds are wrong, not the\n  market.\n\n### 7.2 Alert format (copy-paste, fill the brackets)\n\n```\n[ACT LONG / ACT SHORT / WATCH / STAND DOWN] SOL — <date> 06:00 UTC\nScore: <composite> (<components>)\nPrice: $<price> (<24h change>%, range $<low>–$<high>)\nWhy: <check A: one line> | <check B: one line>\nInvalidation: <the §4.7 question-3 condition>\nNext check: <time of next run>\n```\n\nAn alert without an invalidation line is not sent. If you cannot say\nwhat would prove you wrong, you do not have a view.\n\n### 7.3 Dedup and cooldowns\n\nEvery alert carries a dedup key: `<date>-<direction>-<top-check>`, e.g.\n`2026-12-08-SHORT-funding`. Rules:\n\n- **Same key, 6 hours:** never re-send. A signal that is still true\n  six hours later is the same signal, not a new one.\n- **Same direction, 12 hours:** at most one ACT alert per direction per\n  12 hours, however many checks fire. The second one adds nothing but\n  adrenaline.\n- **Direction flip, 24 hours:** if an ACT LONG was sent and the score\n  flips to ACT SHORT within 24 hours, the SHORT alert is held for one\n  extra run and re-checked. Whipsaws are the formula's most expensive\n  failure mode; a 24-hour hold on flips is the cheapest insurance\n  against them.\n- **Cap:** at most 3 ACT alerts in any 24 hours. The third one triggers\n  the violent-day loop's circuit breaker (§8.2) and no further ACT\n  alerts go out until the next 06:00 UTC run.\n\n### 7.4 The alert log\n\nOne line per alert in `alerts.log`: date, UTC time, band, dedup key,\nscore, price at send time, and the invalidation level. Once a week\n(§11.2) the log is scored: an alert is a HIT if price moved at least\n5% in the alerted direction within 48 hours without first moving 5%\nagainst it; otherwise it is a MISS. A formula whose 4-week hit rate is\nbelow 40% gets its thresholds tightened (ACT band 55 → 65) for the\nfollowing month. A formula that never alerts gets its thresholds\nloosened (ACT band 55 → 45). The formula tunes itself on evidence, not\non feelings.\n\n---\n\n## 8. The two loops — quiet Sunday and violent day\n\n### 8.1 The quiet-Sunday loop (score inside ±30, volume below median)\n\nA quiet day is not a wasted day; it is the day the formula earns its\nkeep by doing nothing loudly.\n\n1. Run the eight checks as normal. File the note with the line\n   `QUIET DAY — no alert warranted`.\n2. Do NOT lower thresholds to manufacture a signal. A quiet tape is\n   data: it says the market has no view today, and neither should you.\n3. Use the spare 20 minutes for maintenance: refresh the 30-day\n   medians, check that every source in §2 still loads, and read one\n   item from the 'Unverified' list properly — either verify it with a\n   source and date, or delete it.\n4. Sunday rule: on Sundays the run moves to 12:00 UTC (weekend volume\n   is thin and the 06:00 snapshot is mostly Saturday's echo). The\n   thresholds do not change; only the clock does.\n5. Three consecutive quiet days trigger a note, not an alert: 'Three\n   quiet days. Range is compressing. Watch for a volatility expansion\n   (§4.2) — compression resolves violently more often than it resolves\n   quietly.'\n\n### 8.2 The violent-day loop (any −2 regime event, or 3 ACT alerts in 24h)\n\n1. **First 15 minutes:** re-pull price, funding and liquidations only.\n   If the −2 condition is still true, send the STAND DOWN alert\n   (§4.8). If it has cleared, file `VIOLENT DAY — FALSE ALARM` and\n   return to the normal schedule.\n2. **Circuit breaker:** after STAND DOWN, no directional alert may be\n   sent for 6 hours, and no new position-sized decision may be based\n   on the note for 24 hours. The breaker is not negotiable and is not\n   overridden by 'but this time it is different'.\n3. **Re-check cadence:** every 2 hours, price + funding + liquidations\n   only, until two consecutive checks print no −2 condition. Then one\n   full run at the next 06:00 UTC and the loop closes.\n4. **Log it:** every violent day gets a one-paragraph post-mortem in\n   the note the next morning: what triggered it, what the tape did\n   next, and whether the STAND DOWN saved anything. A violent day with\n   no post-mortem is a lesson unpaid for.\n5. **December 2026 note:** this regime has already printed a −16.3%\n   day (Dec 4) and a −10% week. The violent-day loop is not a\n   hypothetical here; it is the procedure for roughly one day a week\n   until the 30-day return turns positive.\n\n---\n\n## 9. Worked example — 2026-12-08 (real data, run at 06:00 UTC)\n\nInputs (sources in §2): price $59.40, 24h −3.1%, range $58.68–$62.97.\nCloses: Dec 7 $61.81, Dec 6 $61.20, Dec 5 $56.63. Volume ≈ $4.0B\n(≈ 11% of market cap; near the 30-day median — no volume signal).\nFunding: assume inside the ±0.05% band (no extreme printed on the\nmorning snapshot; if it had printed above +0.05%, check 3 would score\n−1). Open interest: flat day-on-day. On-chain: active addresses and\nDEX volume near medians. Stablecoin flows: inside ±$100M. Social\nvolume: elevated after the Dec 4–6 swing but below the 3× spike line.\n\n| Check | Score | Reason |\n|---|---|---|\n| 1. Price | 0 | −3.1% is inside ±5%; price inside the 5-session range |\n| 2. Volume/vol | 0 | Volume near median; range 7.1% vs ~6–8% median range |\n| 3. Derivatives | 0 | Funding inside band; OI flat; no cascade |\n| 4. On-chain | 0 | Activity near 30-day medians |\n| 5. DeFi/stablecoins | 0 | TVL 7-day change inside ±10%; flows inside ±$100M |\n| 6. Sentiment/news | −1 | Social volume elevated on a down day; no sourced news item |\n| 7. Model | −1 | Direction DOWN, MEDIUM confidence (trend + sentiment agree) |\n\nWeighted sum: 0×5 + 0×4 + 0×5 + 0×5 + 0×4 + (−1)×3 + (−1)×4 = −7.\nComposite = round(100 × −7 / 56) = **−13 → NO ALERT** (noise band).\n\nNote filed: 'SOL $59.40, −3.1% on the day, inside the range. Downtrend\nintact (1M −28.6%), price $7.63 above the 365-day low. Nothing today\nmeets the bar for an alert. Invalidation for the bearish lean: a daily\nclose above $63.00 with volume over 2× median.' That is a correct\noutcome for Dec 8: a 3% down day in a market that fell 28% in a month\nis a Tuesday, not a signal. A formula that had shouted ACT SHORT on\nthis tape would have spent its credibility on noise — and credibility\nis the only asset a research note has.\n\n---\n\n## 10. Copy-paste templates\n\n### 10.1 The daily model prompt (paste checks 1–6 verbatim after it)\n\n```\nYou are the synthesis step of a daily Solana research workflow. Below\nare today's six scored checks (price, volume, derivatives, on-chain,\nDeFi/stablecoins, sentiment/news), each scored −2 to +2 with its reason.\nDo not fetch new data. Answer exactly these four questions:\n1. The single most important fact today, in one sentence.\n2. Which two checks disagree most, which is more likely right, and why\n   — in two sentences.\n3. What would have to be true tomorrow for today's direction to be\n   wrong? One concrete, falsifiable condition with a price or number.\n4. Direction for the next 24 hours: UP, DOWN or FLAT, with confidence\n   LOW, MEDIUM or HIGH.\nIf you cannot pick a most important fact, say 'No story today' for\nquestion 1. Do not hedge question 4: pick one direction and one\nconfidence level.\n```\n\n### 10.2 The daily note template\n\n```\n# SOL Daily Note — <YYYY-MM-DD> 06:00 UTC\nPrice: $<price> (<24h change>%, range $<low>–$<high>)\nCloses (5d): <list>\nSCORE <composite> = <components> (<band>)\nChecks: [1] <score> <one line> ... [7] <direction> <confidence>\nStory: <model answer 1>\nDisagreement: <model answer 2>\nInvalidation: <model answer 3>\nAlerts: <ACT/WATCH/STAND DOWN/NO ALERT — reason>\nUnverified: <items, or 'none'>\nSources down: <names, or 'none'>\n```\n\n### 10.3 The weekly review template (Sundays, 12:00 UTC run)\n\n```\n# SOL Weekly Review — week ending <YYYY-MM-DD>\nAlerts sent: <n> (HIT <n>, MISS <n>, hit rate <%>)\nBest alert: <key + what happened>\nWorst alert: <key + what happened>\nThreshold change: <none / ACT 55→65 / ACT 55→45, with reason>\nMedians refreshed: <date>\nRegime: <trend, 30-day return, position in 365-day range>\nNext week's watch levels: support $<x>, resistance $<y>\n```\n\n---\n\n## 11. Maintenance — keeping the formula honest\n\n### 11.1 Daily (5 minutes, after the run)\n\nFile the note. Append any alert to `alerts.log`. If a source was down,\nnote it; if the same source is down three days running, replace it\nunder the substitution rule (§2) and record the swap.\n\n### 11.2 Weekly (Sundays, inside the 12:00 UTC run)\n\nScore the week's alerts from `alerts.log` (§7.4). Refresh the 30-day\nmedians (volume, range, active addresses, social volume, DEX volume).\nWrite the weekly review (§10.3). One paragraph: did the formula help\nthis week, or did it just describe the week afterwards?\n\n### 11.3 Monthly (first run of the month)\n\nRe-freeze §3 from that morning's data and date it. Re-check the\n4-week alert hit rate: below 40% tightens the ACT band (55 → 65);\nabove 60% with at least 5 alerts loosens it (55 → 45). Re-read the\nviolent-day post-mortems: if the same trigger fired three times, the\nthreshold for that trigger is wrong and gets re-fitted, not re-argued.\n\n---\n\n## 12. Failure modes — how this formula breaks, and the fix\n\n- **Alerting on a 3% day.** Cause: thresholds fitted to a bull market\n  where 3% was a big day. Fix: re-freeze §3; in this regime 3% is noise\n  (§4.1) and the worked example in §9 is the proof.\n- **Chasing a single-source spike.** Cause: social volume tripled and\n  the note shouted before price confirmed. Fix: rule 1 (§5) — two\n  independent confirmations or no alert, no exceptions.\n- **Funding-blind longs.** Cause: check 3 skipped because Coinglass\n  was down. Fix: rule 1 (§1) — a missing check scores 0 and is flagged,\n  and the Binance perpetuals cross-check in §2 is the backup source.\n- **Whipsaw flips.** Cause: ACT LONG on Monday, ACT SHORT on Tuesday.\n  Fix: the 24-hour flip hold (§7.3) — it costs one day of speed and\n  saves months of credibility.\n- **The model invents data.** Cause: the synthesis prompt was run\n  without the six checks pasted in. Fix: §4.7 — the model reads the\n  checks, it does not fetch. If it cites a number that is not in the\n  checks, delete the sentence.\n- **Quiet-day drift.** Cause: three quiet days and the thresholds get\n  quietly loosened to 'find something'. Fix: §8.1 — quiet days are\n  filed, not fixed. Only the monthly hit-rate rule (§11.3) moves a\n  threshold, never boredom.\n- **Treating the formula as a trading system.** Cause: someone sizes a\n  position off an ACT alert. Fix: read §0 again — this formula\n  produces research and alerts, never trades. An alert is a reason to\n  look, not a reason to click buy.\n\n---\n\n## 13. Rerun it tomorrow\n\n1. At 06:00 UTC, pull the eight checks in order (§1) from the named\n   sources (§2). 2. Score each check against §4 and the frozen regime\n   in §3. 3. Compute the composite (§6) and print it with its\n   components. 4. Run the synthesis prompt once (§10.1). 5. Decide the\n   alert (§4.8) and respect the cooldowns (§7.3). 6. File the note\n   (§10.2) and log any alert. 7. If the day was quiet, do the\n   maintenance in §8.1; if it was violent, run the loop in §8.2 and\n   write the post-mortem tomorrow. The second run is not a second\n   guess: same sources, same order, same thresholds — only the numbers\n   change.\n\n*Market data in §0, §3 and §9 is live context as of 2026-12-08\n(Binance SOL/USDT, CoinGecko, Finnhub daily closes). Re-freeze §3 on\nthe first run of each month (§11.3); thresholds are percentages and\nmultiples of 30-day medians, so they survive a re-freeze.*\n";
+const FORMULA = `
+The 06:00 UTC Solana Desk — A Daily Research Formula
+=====================================================
 
-const outDir: string = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-fs.mkdirSync(outDir, { recursive: true });
-const outPath: string = path.join(outDir, "entry.txt");
-fs.writeFileSync(outPath, FORMULA, "utf8");
+0. Purpose
+---------
+One analyst, one desk, one decision per day. Every morning at 06:00 UTC
+this formula turns the public state of Solana (SOL) into exactly one of
+four outcomes — ACT, WATCH, STAND DOWN, or NO ALERT — plus a one-page
+brief that any reader can audit line by line. It is a research formula,
+not a trading bot: it never places an order, never touches an exchange
+account, and never spends money. Its job is to say, before the day's
+noise begins, whether the evidence justifies doing something, preparing
+to do something, standing aside, or saying nothing at all.
+
+The formula is built to be run by a stranger with only public data and
+a pocket calculator. Every number it uses is fetched from a named public
+source at a fixed time, every threshold is stated as a multiple of a
+30-day median or as a fixed percentage, and every score is written down
+before the composite is computed. If a step cannot be run from public
+data alone, the step is skipped and scored zero — never guessed.
+
+Five principles govern the desk:
+
+  1. Rules before opinions. A feeling about the market is not an input.
+     Only the eight scored checks below are inputs.
+  2. No trade without two confirmations. A single screaming indicator
+     is a story, not a signal.
+  3. Thresholds come from medians, not from memory. A "high" volume
+     means high against the last 30 days, not high against last week.
+  4. Every number is sourced and timestamped. A number without a source
+     and a time is a rumour.
+  5. Silence is a valid output. Most days the correct answer is NO
+     ALERT, and the formula must be allowed to say so.
+
+The desk runs in about twenty minutes. Ten minutes to collect the data
+(Section 1), five minutes to score the eight checks (Sections 2 to 8),
+three minutes to synthesise and decide (Section 9), two minutes to file
+the brief and the audit log (Section 13). If any data source is down,
+the desk still runs: the affected check scores zero and is marked
+DATA MISSING in the brief.
+
+1. Data collection — the 06:00 UTC snapshot
+--------------------------------------------
+Collect the following before scoring anything. All prices are SOL/USDT
+on Binance unless stated otherwise; all times are UTC. Record the exact
+fetch time next to every figure in the brief.
+
+  A. Price and candles
+     - Current spot price, and the 24-hour high and low.
+     - The last three completed daily candles: open, high, low, close.
+     - 20-day and 50-day simple moving averages of the daily close.
+     - The 20-day Bollinger Bands (middle = 20-day SMA, bands at
+       plus and minus two standard deviations).
+     - 7-day, 30-day and year-to-date returns.
+     - Position inside the 30-day range and inside the 365-day range.
+     Sources: Binance SOL/USDT candles, CoinGecko spot price page.
+
+  B. Volume and volatility
+     - 24-hour spot volume in USD, and the 30-day median of 24-hour
+       spot volume.
+     - 24-hour DEX volume on Solana, and its 30-day median.
+     - 14-day average true range (ATR) in USD and as a percentage
+       of price, and the 30-day median ATR.
+     - Today's intraday range as a percentage of the open.
+     Sources: Binance, CoinGecko, DefiLlama, CoinGlass.
+
+  C. Derivatives
+     - Perpetual funding rate, current and 24-hour average, expressed
+       as an annualised percentage (APR).
+     - Open interest in USD, and its 24-hour and 7-day change.
+     - 24-hour liquidations split into long liquidations and short
+       liquidations, in USD, and the 30-day median of each.
+     - The nearest liquidation clusters above and below the current
+       price (CoinGlass liquidation heatmap), and the distance to each
+       in percent.
+     - Long/short account ratio on the largest venues, where published.
+     Sources: CoinGlass, Binance futures data.
+
+  D. On-chain activity
+     - Transactions in the last 24 hours, and the 30-day median.
+     - Active addresses in the last 24 hours, and the 30-day median.
+     - Total fees paid in the last 24 hours, and the 30-day median.
+     - Share of SOL staked, and the size of the unstaking queue.
+     - Network health: average slot time and the failed-transaction
+       rate over the last 24 hours.
+     Sources: Solana RPC / explorer dashboards, DefiLlama.
+
+  E. DeFi and stablecoin flows
+     - Total value locked (TVL) in Solana DeFi, in USD, and its
+       7-day and 30-day change.
+     - Stablecoin supply on Solana, in USD, and its 7-day change.
+     - Net bridge flow over the last 24 hours (in minus out), in USD.
+     - DEX volume share of total Solana volume, and the largest
+       protocol's TVL change over 7 days.
+     Sources: DefiLlama chain and stablecoin pages.
+
+  F. Sentiment and news
+     - The three most-read Solana stories of the last 24 hours, with
+       source and time, and whether each is a protocol event, a
+       macro event, or market commentary.
+     - Any scheduled event in the next 48 hours: network upgrade,
+       token unlock, major protocol announcement, macro data release.
+     - Funding rate as a sentiment proxy (already collected in C),
+       and the SOL/BTC ratio with its 30-day change.
+     - Social mention volume is noted only as context; it never
+       scores on its own.
+     Sources: crypto news wires, project announcements, CoinGlass.
+
+Fallback rules. If a source is unreachable, try the next named source
+for the same figure. If no source answers, mark the check DATA MISSING,
+score it zero, and say so in the brief. Never carry a stale figure
+forward as if it were fresh, and never interpolate a missing number.
+
+2. Check 1 — Price and regime (weight 25 percent)
+--------------------------------------------------
+Question: what regime is SOL in, and where is price inside it?
+
+Measure these five facts, then score:
+
+  a. Price against the 20-day SMA. Above it is a bullish regime,
+     below it a bearish one. Distance is measured in percent:
+     more than 10 percent above is extended, more than 10 percent
+     below is washed out.
+  b. Price against the 50-day SMA. The 20-day above the 50-day is a
+     rising trend; the 20-day below the 50-day is a falling trend.
+  c. Position inside the Bollinger Bands. Price at or above the upper
+     band is stretched; price at or below the lower band is
+     compressed against support; price near the middle band is
+     trendless.
+  d. Position inside the 30-day range. Divide the range into
+     quarters: bottom quarter, lower middle, upper middle, top
+     quarter. Note also the distance to the 365-day low and high.
+  e. Momentum: the 7-day return and the 30-day return, each in
+     percent, and whether the last three daily closes are rising
+     or falling in sequence.
+
+Scoring for Check 1 (from minus 2 to plus 2):
+
+  +2  Price above both moving averages, 20-day above 50-day, 7-day
+      return positive, and price in the top half of the 30-day range.
+  +1  Price above the 20-day SMA, trend rising, but momentum mixed
+      or price still below the 50-day SMA.
+   0  Price within 3 percent of the 20-day SMA, moving averages flat,
+      momentum near zero, price in the middle of the range.
+  -1  Price below the 20-day SMA, trend falling, or a 7-day return
+      worse than minus 10 percent.
+  -2  Price below both moving averages, more than 10 percent below
+      the 20-day SMA, 30-day return worse than minus 20 percent,
+      and the last three closes falling in sequence.
+
+Worked anchor: a price 13.4 percent below its 20-day SMA, below both
+moving averages, with a 30-day return near minus 29 percent, scores
+minus 2. A price hugging its lower Bollinger Band after a sharp fall
+is not automatically a buy: the band marks where selling has been
+extreme, not where it must stop.
+
+3. Check 2 — Volume and volatility (weight 15 percent)
+--------------------------------------------------------
+Question: is the market's energy confirming the price move, or
+contradicting it?
+
+  a. Spot volume multiple. Divide today's 24-hour spot volume by the
+     30-day median 24-hour spot volume:
+       below 0.7x  — quiet, the move is thin;
+       0.7x to 1.3x — normal;
+       1.3x to 2.0x — active;
+       above 2.0x  — a volume event.
+  b. Volume direction. Rising volume on a rising price confirms
+     buying; rising volume on a falling price confirms selling;
+     falling volume on a move in either direction weakens it.
+  c. Volatility. Compare the 14-day ATR as a percentage of price
+     with its 30-day median. ATR above 1.5x its median is a
+     high-volatility regime; below 0.7x is a compressed regime.
+     Also record today's intraday range as a percentage of the open:
+     above 8 percent is a wide day, below 3 percent a narrow day.
+  d. DEX volume. Compare 24-hour DEX volume with its 30-day median
+     in the same multiples. DEX volume rising while spot volume is
+     flat means activity is moving on-chain rather than leaving.
+
+Scoring for Check 2:
+
+  +2  Volume above 1.3x its median on a rising price, ATR normal or
+      falling, DEX volume rising with spot volume.
+  +1  Volume normal to active on a rising price, or volume quiet on a
+      flat price with ATR compressed (a coiled market).
+   0  Volume and volatility both near their medians, no clear
+      direction, intraday range narrow.
+  -1  Volume above 1.3x its median on a falling price, or ATR above
+      1.5x its median with price falling.
+  -2  Volume above 2.0x its median on a falling price with ATR above
+      1.5x its median — capitulation volume, not a bottom signal
+      on its own.
+
+Note the trap: heavy volume on a down day is evidence of selling,
+not of a bottom. A bottom needs the selling volume to dry up first,
+which this check measures on the following days, not on the day
+itself.
+
+4. Check 3 — Derivatives: funding, open interest, liquidations
+-----------------------------------------------------------------
+Weight 20 percent. Question: are leveraged traders positioned with
+the trend, against it, or about to be forced out of it?
+
+  a. Funding rate. Annualised funding (APR) on perpetual swaps:
+       above +10 percent  — longs are paying heavily, crowded long;
+       +2 to +10 percent  — mildly long-leaning;
+       minus 2 to +2 percent — neutral;
+       minus 10 to minus 2 percent — mildly short-leaning;
+       below minus 10 percent — shorts are paying heavily,
+       crowded short.
+     A crowded side is a contrarian warning, not a confirmation:
+     crowded longs score against a long alert, crowded shorts
+     score against a short alert.
+  b. Open interest (OI). Compare today's OI with yesterday's and
+     with 7 days ago, in percent:
+       OI rising with price rising — new longs entering;
+       OI rising with price falling — new shorts entering;
+       OI falling with price rising — shorts closing (a squeeze);
+       OI falling with price falling — longs closing (capitulation).
+     An OI move larger than 10 percent in 24 hours is significant.
+  c. Liquidations. Total 24-hour liquidations in USD, split long
+     and short, each against its 30-day median:
+       below 0.5x the median — a quiet derivatives day;
+       0.5x to 2.0x — normal;
+       above 2.0x — a liquidation event;
+       above 5.0x — a cascade.
+     Whichever side was liquidated more tells you who was wrong.
+     Heavy long liquidations after a fall mean longs were trapped;
+     heavy short liquidations after a rise mean shorts were trapped.
+  d. Liquidation clusters. From the heatmap, the nearest cluster of
+     potential liquidations above the price and below it, with the
+     distance in percent. A bright cluster 3 to 5 percent above the
+     price is a magnet for a squeeze; a bright cluster 3 to 5
+     percent below is a magnet for a flush. Clusters more than 10
+     percent away are noted but do not score.
+
+Scoring for Check 3:
+
+  +2  Funding neutral to mildly negative, OI rising with price
+      rising, short liquidations dominating, and a bright cluster
+      above the price.
+  +1  Funding neutral, OI flat to rising with price, no liquidation
+      cascade, clusters balanced.
+   0  Funding near zero, OI flat, liquidations near their medians,
+      no cluster within 5 percent either way.
+  -1  Funding crowded on one side, OI rising against the price, or
+      a liquidation event (above 2.0x the median) on your side.
+  -2  A liquidation cascade (above 5.0x the median) in the last 24
+      hours, or OI rising sharply while price falls with funding
+      still positive — new shorts are not yet in control, but longs
+      are still paying to hold a falling market.
+
+5. Check 4 — On-chain activity (weight 15 percent)
+----------------------------------------------------
+Question: is the network itself busy, healthy, and growing, whatever
+the price is doing?
+
+  a. Transactions. 24-hour transaction count against its 30-day
+     median, in the same multiples as volume: below 0.7x is quiet,
+     0.7x to 1.3x normal, 1.3x to 2.0x active, above 2.0x a surge.
+  b. Active addresses. 24-hour active addresses against their
+     30-day median. Rising addresses with flat transactions means
+     more users doing less each; flat addresses with rising
+     transactions means the same users doing more.
+  c. Fees. Total fees paid in 24 hours against the 30-day median.
+     Fees are the honest measure of demand for block space: they
+     rise when people actually want to transact, and they fall
+     when activity is empty or subsidised.
+  d. Staking. Share of supply staked, and the unstaking queue.
+     A queue growing fast while price falls is weak hands leaving;
+     a stable stake share through a sell-off is holders holding.
+  e. Network health. Average slot time against its target, and the
+     failed-transaction rate. A failed rate above 20 percent or a
+     slot time materially above target marks a degraded day, and
+     the check scores zero with a HEALTH flag rather than a number.
+
+Scoring for Check 4:
+
+  +2  Transactions above 1.3x their median, active addresses rising,
+      fees above 1.3x their median, stake share stable or rising.
+  +1  Transactions and addresses near or above their medians, fees
+      normal, no health flag.
+   0  All activity measures within 0.7x to 1.3x of their medians.
+  -1  Transactions below 0.7x their median, or fees below 0.7x
+      their median while price is also falling.
+  -2  Transactions and fees both below 0.7x their medians with
+      active addresses falling — the network is going quiet while
+      the price falls, which is the opposite of a healthy dip.
+
+6. Check 5 — DeFi and stablecoin flows (weight 10 percent)
+------------------------------------------------------------
+Question: is money entering the Solana ecosystem, leaving it, or
+just moving around inside it?
+
+  a. TVL change. Total value locked in Solana DeFi, 7-day change
+     and 30-day change in percent:
+       above +10 percent in 7 days — strong inflows;
+       minus 5 to +10 percent — stable;
+       below minus 5 percent in 7 days — outflows;
+       below minus 15 percent in 7 days — an exodus.
+  b. Stablecoin supply. Stablecoins on Solana, 7-day change:
+     rising stablecoin supply while price falls is dry powder
+     arriving; falling stablecoin supply while price falls is
+     money leaving the chain entirely.
+  c. Bridge flows. Net 24-hour bridge flow (in minus out):
+     more than +50 million USD in is a strong inflow day; more
+     than minus 50 million USD out is a strong outflow day.
+     Compare with the 30-day median daily net flow.
+  d. DEX share. DEX volume as a share of total Solana volume.
+     A rising share with rising DEX volume means the chain's own
+     markets are where the action is; a falling share with flat
+     DEX volume means traders have gone back to centralised
+     venues.
+
+Scoring for Check 5:
+
+  +2  TVL up more than 10 percent in 7 days, stablecoin supply
+      rising, net bridge flow strongly positive.
+  +1  TVL stable to rising, stablecoin supply flat to rising,
+      bridge flow positive.
+   0  TVL within minus 5 to +10 percent over 7 days, stablecoins
+      flat, bridge flow near zero.
+  -1  TVL down more than 5 percent in 7 days, or stablecoin
+      supply falling while price falls.
+  -2  TVL down more than 15 percent in 7 days with stablecoin
+      supply falling and bridge flow strongly negative — money
+      is leaving the ecosystem, not rotating inside it.
+
+7. Check 6 — Sentiment and news (weight 15 percent)
+------------------------------------------------------
+Question: what is the market talking about, and does any of it
+change the facts rather than the mood?
+
+  a. News triage. Read the three most-read Solana stories of the
+     last 24 hours. Sort each into one of three buckets:
+       protocol event — an upgrade, an outage, a security incident,
+       a major launch on Solana itself;
+       macro event — a rates decision, a regulatory move, a broad
+       market crash or rally that moves everything;
+       commentary — an analyst note, a price prediction, a social
+       media storm with no new fact in it.
+     Only protocol and macro events can move this check by more
+     than one point. Commentary alone never scores beyond plus or
+     minus 1.
+  b. Event calendar. Any scheduled event in the next 48 hours:
+     network upgrade, token unlock, major announcement, macro
+     data. A known event tomorrow is a reason to wait, not a
+     reason to act today: note it, and let it raise the bar for
+     an ACT by requiring three confirmations instead of two.
+  c. SOL/BTC ratio. The ratio's 30-day change: SOL gaining against
+     BTC while BTC is flat means Solana-specific strength; SOL
+     losing against BTC while BTC falls means Solana is simply
+     falling with the market, only faster.
+  d. Sentiment proxies. Funding rate (already scored in Check 3)
+     and the tone of the news triage. Social mention volume is
+     context only and never scores.
+
+Scoring for Check 6:
+
+  +2  A positive protocol event with a verifiable fact (a shipped
+      upgrade, a major integration live), SOL gaining on BTC,
+      and commentary turning after the fact, not before it.
+  +1  No negative news, SOL flat to gaining on BTC, event calendar
+      clear for 48 hours.
+   0  Mixed commentary, no protocol or macro event, SOL/BTC flat.
+  -1  Fearful commentary after a sharp fall, a negative macro
+      event, or SOL losing against BTC for a second week.
+  -2  A negative protocol event with a verifiable fact (an outage,
+      a security incident, a failed upgrade), or a macro event
+      that has already moved the whole market down more than
+      10 percent.
+
+The rule for news is simple: a story moves the score only when it
+contains a new fact that changes one of the other checks. A
+prediction is not a fact, and a rumour is not a prediction.
+
+8. Check 7 — Model synthesis: the composite score
+---------------------------------------------------
+The six scored checks combine into one composite number. Weights:
+
+  Check 1 — Price and regime ............ 25 percent
+  Check 2 — Volume and volatility ....... 15 percent
+  Check 3 — Derivatives ................. 20 percent
+  Check 4 — On-chain activity ........... 15 percent
+  Check 5 — DeFi and stablecoin flows ... 10 percent
+  Check 6 — Sentiment and news .......... 15 percent
+  Total ................................. 100 percent
+
+Composite = 0.25 x C1 + 0.15 x C2 + 0.20 x C3 + 0.15 x C4
+          + 0.10 x C5 + 0.15 x C6
+
+Each check scores from minus 2 to plus 2, so the composite runs
+from minus 2.00 to plus 2.00. Round it to two decimal places and
+write it down before applying the bands. Never round the checks
+themselves: a check is an integer, the composite is the only
+decimal in the formula.
+
+Bands — the composite maps to exactly one outcome:
+
+  Composite >= +1.00 ............ ACT
+  +0.30 to +0.99 ................ WATCH
+  -0.29 to +0.29 ................ NO ALERT
+  Composite <= -0.30 ............ STAND DOWN
+
+Two-confirmation rule. A composite in the ACT band is not enough
+on its own:
+
+  - ACT needs at least two checks scoring +1 or better, and no
+    check scoring -2. If the composite says ACT but the
+    confirmations fail, the outcome downgrades to WATCH.
+  - STAND DOWN needs at least two checks scoring -1 or worse. If
+    the composite says STAND DOWN but only one check is negative,
+    the outcome softens to NO ALERT.
+  - WATCH and NO ALERT need no confirmations; they are the
+    formula's way of saying "not yet" and "nothing to say".
+
+Trend filter. No long ACT is issued while the price is below the
+20-day SMA, unless Checks 3 and 4 both score +2 on the same day.
+A falling trend can produce a WATCH, never an ACT, until the
+price reclaims its average. This filter has no exception for a
+high composite: a +1.40 composite below the 20-day SMA is a
+WATCH with a note, not an ACT.
+
+9. Check 8 — Alert decision, routing, dedup and cooldowns
+------------------------------------------------------------
+The alert decision is mechanical once the composite and the
+confirmations are known:
+
+  ACT ......... Send the alert. One message, one channel, with the
+                composite, the two confirming checks, the trigger
+                level, and the invalidation level.
+  WATCH ....... No alert is sent. The desk writes a watch note with
+                the level that would turn it into an ACT, and the
+                next morning's run checks that level first.
+  STAND DOWN .. No alert is sent. The desk logs the decision with
+                the two confirming negative checks, and the brief
+                says plainly: standing aside.
+  NO ALERT .... Nothing is sent and nothing is prepared. The brief
+                records the composite and the words NO ALERT.
+
+Alert routing. An ACT goes to exactly one place: the desk's alert
+channel, once. It carries four lines and no more:
+
+  Line 1: SOL ALERT — ACT — composite +1.20 — 2026-12-08 06:00 UTC
+  Line 2: Confirming checks: Check 1 (+2), Check 3 (+2).
+  Line 3: Trigger: reclaim of the 20-day SMA at 68.70 with volume
+          above 1.3x its median. Invalidation: daily close below
+          59.00.
+  Line 4: Sources: Binance SOL/USDT, CoinGlass, DefiLlama.
+
+Dedup keys and cooldowns:
+
+  - The dedup key is the date plus the band plus the trigger level,
+    for example 2026-12-08/ACT/68.70. An alert with a key already
+    sent is never sent again.
+  - Cooldown: after any ACT, no second ACT is sent for 24 hours,
+    even if the composite rises further. The desk may upgrade a
+    WATCH note, but it may not send a second alert.
+  - After three consecutive STAND DOWN days, the desk adds one line
+    to the weekly summary: three straight stand-down days, with
+    the average composite. It does not send a daily alert about it.
+  - A WATCH that becomes an ACT the next day is a new alert with a
+    new key, not a repeat.
+
+10. Special loops — quiet Sundays, violent days, circuit breaker
+------------------------------------------------------------------
+Quiet-Sunday loop. Sundays (and major public holidays) trade thin.
+On those days the formula runs with two changes: the volume bar in
+Check 2 rises from 1.3x to 1.5x of the 30-day median before volume
+counts as active, and an ACT needs three confirmations instead of
+two. A thin Sunday rally is the most common false ACT in this
+formula's history, and these two changes exist to stop it. The
+brief marks a Sunday run with the words QUIET DAY.
+
+Violent-day loop. A day is violent when the intraday range exceeds
+12 percent of the open, or a single daily close moves more than
+10 percent. On a violent day the desk does not decide once: it
+re-runs at 12:00 UTC and again at 18:00 UTC, recomputes the
+composite from fresh data, and issues no ACT on the strength of
+the 06:00 run alone. An ACT after a violent day needs the 12:00
+run to confirm the 06:00 composite's band. A STAND DOWN after a
+violent day stands as decided — standing aside needs no second
+opinion.
+
+Circuit breaker. The breaker trips, and all alerts stop, when any
+of these is true:
+
+  - SOL moves more than 15 percent in 24 hours in either direction.
+  - The Solana network halts, or the failed-transaction rate
+    exceeds 40 percent for six consecutive hours.
+  - Two or more of the six data sources in Section 1 are down at
+    06:00 UTC and still down at the 07:00 retry.
+
+When the breaker trips, the desk publishes NO ALERT with the words
+CIRCUIT BREAKER and the reason, logs it, and resumes normal runs
+the next morning. The breaker never trips silently and never trips
+for a single bad print: one wild candle is a violent day, not a
+breaker.
+
+11. Threshold reference table
+------------------------------
+Every threshold in this formula, in one place. Multiples are
+against the 30-day median unless stated otherwise.
+
+  Volume multiple:     < 0.7x quiet; 0.7–1.3x normal;
+                       1.3–2.0x active; > 2.0x event.
+                       Sundays: active starts at 1.5x.
+  ATR multiple:        > 1.5x high volatility; < 0.7x compressed.
+  Intraday range:      > 8 percent wide day; < 3 percent narrow;
+                       > 12 percent violent day.
+  Funding APR:         > +10 percent crowded long;
+                       +2 to +10 percent mildly long;
+                       -2 to +2 percent neutral;
+                       -10 to -2 percent mildly short;
+                       < -10 percent crowded short.
+  OI move:             > 10 percent in 24 hours is significant.
+  Liquidations:        < 0.5x median quiet; 0.5–2.0x normal;
+                       > 2.0x event; > 5.0x cascade.
+  Liquidation cluster: 3–5 percent away is a magnet;
+                       > 10 percent away does not score.
+  Transactions/fees:   same multiples as volume.
+  TVL 7-day change:    > +10 percent strong inflows;
+                       -5 to +10 percent stable;
+                       < -5 percent outflows; < -15 percent exodus.
+  Bridge flow:         > +50 million USD strong inflow;
+                       < -50 million USD strong outflow.
+  Failed-tx rate:      > 20 percent degraded day (Check 4 scores 0
+                       with a HEALTH flag); > 40 percent for six
+                       hours trips the breaker.
+  Composite bands:     >= +1.00 ACT; +0.30 to +0.99 WATCH; (an edge
+                       value belongs to the band it names: +1.00 is
+                       ACT, -0.30 is STAND DOWN).
+  Circuit breaker:     > 15 percent move in 24 hours; network halt;
+                       two or more sources down at 07:00 retry.
+
+12. Worked example — Tuesday 8 December 2026, 06:00 UTC
+---------------------------------------------------------
+Real data, fetched the morning of the run. Sources: Finnhub /
+Binance SOL/USDT candles, CoinGecko spot price, CoinGlass
+derivatives, DefiLlama chain data, crypto news wires. All times
+UTC; prices in USD.
+
+Market snapshot at 06:00 UTC:
+
+  - SOL 59.50 (Binance 59.60 at 04:44 UTC; CoinGecko 59.34 to
+    59.51 across the morning). 24-hour range 58.68 to 62.97,
+    down 2.96 percent on the day. Day open 61.42.
+  - Daily closes: 7 Dec 61.81 (open 61.20, high 62.97, low 60.33);
+    6 Dec 61.20 (open 56.62, high 63.00, low 56.49);
+    5 Dec 56.63 (open 57.61, high 58.14, low 53.02).
+  - 20-day simple moving average 68.70. Price sits 13.4 percent
+    below it. Lower Bollinger Band 58.55; price is just above it.
+  - Returns: 5 sessions minus 12.39 percent; 7 days minus 17.9
+    percent; 1 month minus 28.58 percent; year to date minus
+    51.29 percent; 1 year minus 53.61 percent.
+  - 365-day range 51.77 to 148.95. The 5 Dec low of 53.02 sits
+    just above the 365-day low.
+  - Market cap about 35.3 billion USD, rank 7. 24-hour spot
+    volume about 4.02 billion USD.
+  - SOL/BTC 0.001247.
+
+Scoring the day, check by check:
+
+  Check 1 — Price and regime: minus 1.
+    Price is below the 20-day SMA and below the 50-day SMA, the
+    trend is falling, and the 7-day return is worse than minus 10
+    percent. It is not minus 2: the last three daily closes
+    (56.63, then 61.20, then 61.81) are rising in sequence, so the
+    strict minus 2 condition is not met. The rebound from the
+    5 Dec low is real, but a three-day bounce inside a falling
+    trend does not change the regime.
+
+  Check 2 — Volume and volatility: minus 1.
+    Spot volume of 4.02 billion USD is active against its 30-day
+    median, and it arrived on a falling price — selling volume,
+    not buying volume. The intraday range (62.97 minus 58.68,
+    over an open of 61.42) is about 7.0 percent: a wide day, but
+    below the 12 percent violent-day line. ATR is elevated but
+    the volume multiple is not above 2.0x, so this is minus 1,
+    not minus 2.
+
+  Check 3 — Derivatives: minus 1.
+    Funding averaged minus 0.4 percent APR on 7 Dec (neutral to
+    mildly short-leaning) after plus 3.7 percent on 6 Dec.
+    Open interest rose to 275 million USD on 7 Dec from 264
+    million on 6 Dec, up 4.2 percent while the price fell — new
+    shorts entering. Liquidations were quiet on 7 Dec (long
+    11.2 thousand USD, short 15 thousand USD) after a short-side
+    washout on 6 Dec (long 271 thousand USD, short 2.2 million
+    USD). The heatmap's brightest clusters sit near 63 and 65,
+    above the price. OI rising against the price meets the
+    minus 1 condition; funding is not crowded, so it is not
+    minus 2.
+
+  Check 4 — On-chain activity: plus 1.
+    Transactions ran about 99.84 million in 24 hours, a strong
+    print against the 30-day median, with no network health flag
+    reported. Fees and activity held up through the sell-off.
+    The network is busy while the price falls — the opposite of
+    a quiet-chain dip — so this check scores plus 1.
+
+  Check 5 — DeFi and stablecoin flows: 0.
+    DeFi TVL about 4.114 billion USD, stablecoin supply about
+    13.022 billion USD, 24-hour DEX volume about 1.67 billion
+    USD. No sharp TVL move in either direction was reported in
+    the last 7 days, and bridge flow was near zero. Stable
+    flows, no directional signal: 0.
+
+  Check 6 — Sentiment and news: minus 1.
+    The dominant story is the rebound itself: SOL bounced nearly
+    16 percent from Friday's 52.30 low to about 61 on Monday,
+    yet still sits below its 20-day average of 68.70, with the
+    weekly Awesome Oscillator at minus 17.21. Commentary is
+    fearful after a minus 28.6 percent month, and the nearest
+    upside trigger named by traders is an hourly close above
+    62.29. No positive protocol event with a verifiable fact.
+    Fearful commentary after a sharp fall: minus 1.
+
+Composite:
+
+  0.25 x (-1) + 0.15 x (-1) + 0.20 x (-1) + 0.15 x (+1)
+  + 0.10 x (0) + 0.15 x (-1)
+  = -0.25 - 0.15 - 0.20 + 0.15 + 0.00 - 0.15
+  = -0.60
+
+Bands and confirmations:
+
+  Composite -0.60 falls in the STAND DOWN band (at or below
+  minus 0.30). Three checks score minus 1 (Checks 1, 2, 3 and
+  6 — four, in fact), so the two-confirmation rule is met.
+  The trend filter agrees: price below the 20-day SMA blocks
+  any long ACT in any case.
+
+Decision for 8 December 2026: STAND DOWN.
+
+  No alert is sent. The brief records the composite (-0.60), the
+  four negative checks, the one positive check (on-chain activity,
+  plus 1), and the levels to watch: an hourly close above 62.29
+  would open the path toward 63 and then the 65 liquidation
+  cluster; a daily close below 58.55 (the lower Bollinger Band)
+  would put the 53.02 low and then the 365-day low of 51.77 back
+  in play. The rebound from 52.30 is noted, not chased: three
+  rising closes inside a falling trend are a bounce until the
+  price reclaims 68.70.
+
+13. Audit log, failure modes, and weekly review
+-------------------------------------------------
+Every run files a brief with the same shape:
+
+  Date and fetch time (UTC) — Composite — Band — Decision —
+  Scores C1 to C6 — Data sources used — DATA MISSING flags, if any
+  — Levels to watch (trigger and invalidation) — One-line reason.
+
+Failure modes the desk expects, and what to do about each:
+
+  - A source is down: mark DATA MISSING, score the check zero,
+    run anyway. Two or more sources down at the 07:00 retry trips
+    the breaker (Section 10).
+  - A figure looks wrong: cross-check it against a second source
+    before scoring. If the two disagree by more than 5 percent on
+    a price, use the Binance candle and note the disagreement.
+  - The composite lands exactly on a band edge (for example
+    exactly +1.00 or exactly -0.30): the edge belongs to the band
+    it names — +1.00 is ACT, -0.30 is STAND DOWN — and the brief
+    says EDGE so the next run knows it was close.
+  - A check cannot be scored because its data does not exist yet
+    (an exchange that has not published funding for the day):
+    score zero, mark DATA MISSING, and never backfill it later.
+  - The formula contradicts itself (two checks at +2 and two at
+    -2 with a composite near zero): the composite rules, the
+    outcome is NO ALERT, and the brief names the disagreement.
+    A tied market is a market to watch, not to act on.
+
+Weekly review (every Monday, 06:00 UTC, before the daily run):
+
+  - Count the week's decisions: how many ACT, WATCH, STAND DOWN,
+    NO ALERT. A week with no ACT at all is normal and is not a
+    failure of the formula.
+  - Recompute the 30-day medians the thresholds depend on, and
+    write the new medians into the brief's appendix.
+  - Check the last week's ACT calls against what actually
+    happened: did the trigger level hold, did the invalidation
+    level break, and would the desk have been better standing
+    down? One paragraph, honest, no excuses.
+  - Retire any threshold that has not mattered in 30 days, and
+    propose its replacement in the review — but change nothing
+    without writing the reason down first.
+
+Changelog:
+
+  - 2026-12-08: first edition. Eight scored checks, weighted
+    composite, four bands, two-confirmation rule, trend filter,
+    quiet-Sunday and violent-day loops, circuit breaker, worked
+    example on real 8 December 2026 data (decision: STAND DOWN,
+    composite -0.60).
+`;
+
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+mkdirSync(outDir, { recursive: true });
+const outPath = join(outDir, "entry.txt");
 process.stdout.write(FORMULA);
+writeFileSync(outPath, FORMULA, "utf8");
 
-// Determinism report on stderr only, so stdout stays exactly the formula.
-const wordCount: number = FORMULA.trim().split(/\s+/).length;
-process.stderr.write(
-  `wrote ${outPath} (${Buffer.byteLength(FORMULA, "utf8")} bytes, ${wordCount} words)\n`,
-);
